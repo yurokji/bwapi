@@ -12,7 +12,6 @@
 #include "../../../Debug.h"
 
 #include <chrono>
-#include <codecvt>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -364,7 +363,7 @@ namespace BWAPI
       // Get time
       time_t tmpTime = std::time(nullptr);
       tm timeInfo;
-#ifdef _MSC_VER
+#ifdef _WIN32
       localtime_s(&timeInfo, &tmpTime);
 #else
       localtime_r(&tmpTime, &timeInfo);
@@ -395,8 +394,10 @@ namespace BWAPI
         if (pathStr[i] == '/') {
           std::string n(pathStr.c_str(), i);
 #ifdef _WIN32
-          std::wstring u16_n= std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>, wchar_t>{}.from_bytes(n);
-		  CreateDirectoryW(u16_n.c_str(), nullptr);
+          int wlen = MultiByteToWideChar(CP_UTF8, 0, n.c_str(), -1, nullptr, 0);
+          std::wstring u16_n(wlen > 1 ? (size_t)wlen - 1 : 0, L'\0');
+          if (wlen > 1) MultiByteToWideChar(CP_UTF8, 0, n.c_str(), -1, &u16_n[0], wlen);
+          CreateDirectoryW(u16_n.c_str(), nullptr);
 #else
           mkdir(n.c_str(), S_IRWXU | S_IRWXG | S_IRWXO);
 #endif

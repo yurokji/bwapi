@@ -142,25 +142,9 @@ namespace BWAPI
   {
     if ( !this->isFlagEnabled(BWAPI::Flag::UserInput) )
       return false;
-
-    // fixme
-    return false;
-//    int vkValue;
-//    switch ( button )
-//    {
-//      case BWAPI::M_LEFT:
-//        vkValue = VK_LBUTTON;
-//        break;
-//      case BWAPI::M_RIGHT:
-//        vkValue = VK_RBUTTON;
-//        break;
-//      case BWAPI::M_MIDDLE:
-//        vkValue = VK_MBUTTON;
-//        break;
-//      default:
-//        return false;
-//    }
-//    return (GetKeyState(vkValue) & 0x80) > 0;
+    if ( button < 0 || button >= M_MAX )
+      return false;
+    return bwgame.getMouseButton((int)button);
   }
   //---------------------------------------------- GET KEY STATE ---------------------------------------------
   bool GameImpl::getKeyState(Key key) const
@@ -171,9 +155,7 @@ namespace BWAPI
     if ( key < 0 || key >= K_MAX )
       return false;
 
-    // fixme
-    return false;
-    //return (GetKeyState(key) & 128) > 0;
+    return bwgame.getKeyVK((int)key);
   }
   //------------------------------------------- GET SCREEN POSITION ------------------------------------------
   BWAPI::Position GameImpl::getScreenPosition() const

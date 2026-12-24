@@ -30,6 +30,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <condition_variable>
+#include <atomic>
+#include <vector>
+#include <deque>
+#include <memory>
 
 using bwgame::error;
 
@@ -169,6 +173,18 @@ struct ui_wrapper {
   int screen_pos_x = 0;
   int screen_pos_y = 0;
   std::function<void(uint8_t*, size_t)> on_draw;
+  std::vector<std::vector<uint8_t>> action_queue;
+  std::atomic<int> mouse_x_{0};
+  std::atomic<int> mouse_y_{0};
+  std::atomic<uint8_t> mouse_buttons_{0};
+  std::atomic<uint8_t> vk_[256] {};
+  std::atomic<int> play_speed_index_{6};
+  std::atomic<int> local_player_{0};
+  std::atomic<int> step_mode_{0};
+  std::atomic<int> cheat_sandbox_{0};
+  std::atomic<int> step_cmd_{0};
+  std::atomic<int> step_hist_n_{0};
+  std::atomic<int> step_hist_i_{0};
   bwgame::game_player get_player(bwgame::state& st) {
     bwgame::game_player player;
     player.set_st(st);
@@ -187,6 +203,11 @@ struct ui_wrapper {
         load_data_file(data, std::move(filename));
       };
       ui.init();
+#ifdef BW_PATHING_PLAY_UI
+      ui.play_enqueue = [this](const uint8_t* d, size_t n) {
+        action_queue.emplace_back(d, d + n);
+      };
+#endif
 
       size_t screen_width = 800;
       size_t screen_height = 600;
@@ -211,8 +232,30 @@ struct ui_wrapper {
         run_update = false;
 
         last_update = clock.now();
+#ifdef BW_PATHING_PLAY_UI
+        ui.play_local_player = local_player_.load();
+#endif
         ui.update();
         window_closed = ui.window_closed;
+#ifdef BW_PATHING_PLAY_UI
+        mouse_x_.store(ui.play_mouse_x);
+        mouse_y_.store(ui.play_mouse_y);
+        uint8_t mb = 0;
+        if (ui.play_mouse_down[0]) mb |= 1;
+        if (ui.play_mouse_down[1]) mb |= 2;
+        if (ui.play_mouse_down[2]) mb |= 4;
+        mouse_buttons_.store(mb);
+        for (int i = 0; i < 256; ++i) vk_[i].store(ui.play_vk[i]);
+        play_speed_index_.store(ui.play.speed_index);
+        step_mode_.store(ui.play.step_mode ? 1 : 0);
+        cheat_sandbox_.store(ui.play.cheat_sandbox ? 1 : 0);
+        if (ui.play.step_cmd) {
+          step_cmd_.fetch_add(ui.play.step_cmd);
+          ui.play.step_cmd = 0;
+        }
+        ui.play.step_hist_n = step_hist_n_.load();
+        ui.play.step_hist_i = step_hist_i_.load();
+#endif
       }
     });
 
@@ -252,6 +295,44 @@ struct ui_wrapper {
   }
   uint8_t* screen_buffer() {
     return m_screen_buffer;
+  }
+  int mouse_x() const {
+    return mouse_x_.load();
+  }
+  int mouse_y() const {
+    return mouse_y_.load();
+  }
+  bool mouse_button(int button) const {
+    if (button < 0 || button > 2) return false;
+    return (mouse_buttons_.load() & (uint8_t)(1u << button)) != 0;
+  }
+  bool key_vk(int vk) const {
+    if (vk < 0 || vk >= 256) return false;
+    return vk_[vk].load() != 0;
+  }
+  int play_speed_index() const {
+    return play_speed_index_.load();
+  }
+  bool step_mode() const {
+    return step_mode_.load() != 0;
+  }
+  bool cheat_sandbox() const {
+    return cheat_sandbox_.load() != 0;
+  }
+  int take_step_cmd() {
+    return step_cmd_.exchange(0);
+  }
+  void set_step_hist(int i, int n) {
+    step_hist_i_.store(i);
+    step_hist_n_.store(n);
+  }
+  void set_local_player(int n) {
+    local_player_.store(n);
+  }
+  template<typename F>
+  void drain_actions(F&& fn) {
+    for (auto& p : action_queue) fn(p.data(), p.size());
+    action_queue.clear();
   }
 };
 
@@ -314,6 +395,18 @@ struct ui_wrapper {
   uint8_t* screen_buffer() {
     return nullptr;
   }
+  int mouse_x() const { return 0; }
+  int mouse_y() const { return 0; }
+  bool mouse_button(int) const { return false; }
+  bool key_vk(int) const { return false; }
+  int play_speed_index() const { return 6; }
+  bool step_mode() const { return false; }
+  bool cheat_sandbox() const { return false; }
+  int take_step_cmd() { return 0; }
+  void set_step_hist(int, int) {}
+  void set_local_player(int) {}
+  template<typename F>
+  void drain_actions(F&&) {}
 };
 struct draw_ui_wrapper {
   draw_ui_wrapper(bwgame::state& st, std::string mpq_path) {}
@@ -449,6 +542,13 @@ struct game_setup_helper_t {
           load_funcs.setup_info.victory_condition = 1;
           load_funcs.setup_info.starting_units = 2;
           load_funcs.setup_info.resource_type = 1;
+          {
+            std::string sc = env("BW_PATHING_SCENARIO", "");
+            if (sc == "8to12") {
+              load_funcs.setup_info.victory_condition = 0;
+              load_funcs.setup_info.prefer_start_clock = 8;
+            }
+          }
         }
         sync_funcs.sync_st.setup_info = &load_funcs.setup_info;
 
@@ -456,6 +556,7 @@ struct game_setup_helper_t {
           sync_funcs.sync(noop_server);
           vars.local_player_id = sync_funcs.sync_st.local_client->player_slot;
           if (vars.local_player_id != -1) {
+            load_funcs.setup_info.local_player = vars.local_player_id;
             for (auto& v : st.players) {
               if (v.controller == bwgame::player_t::controller_open || v.controller == bwgame::player_t::controller_computer) {
                   v.controller = bwgame::player_t::controller_computer;
@@ -633,11 +734,21 @@ struct game_setup_helper_t {
         load_funcs.setup_info.victory_condition = 1;
         load_funcs.setup_info.starting_units = 2;
         load_funcs.setup_info.resource_type = 1;
+        {
+          std::string sc = env("BW_PATHING_SCENARIO", "");
+          if (sc == "8to12") {
+            load_funcs.setup_info.victory_condition = 0;
+            load_funcs.setup_info.prefer_start_clock = 8;
+          }
+        }
       }
       sync_funcs.sync_st.setup_info = &load_funcs.setup_info;
 
       while (!sync_funcs.sync_st.game_started) {
         sync();
+        if (vars.local_player_id != -1) {
+          load_funcs.setup_info.local_player = vars.local_player_id;
+        }
         setup_function();
       }
 
@@ -797,6 +908,58 @@ struct openbwapi_impl {
   int screen_x = 0;
   int screen_y = 0;
 
+  struct StepSnap {
+    bwgame::state st;
+    bwgame::action_state action_st;
+  };
+  std::deque<std::unique_ptr<StepSnap>> step_hist;
+  int step_hist_i = -1;
+  static const int STEP_HIST_MAX = 96;
+  bool step_was_on = false;
+
+  void step_publish_hist() {
+    if (ui) ui->set_step_hist(step_hist_i, (int)step_hist.size());
+  }
+
+  void step_record() {
+    while ((int)step_hist.size() - 1 > step_hist_i && !step_hist.empty()) {
+      step_hist.pop_back();
+    }
+    auto s = std::make_unique<StepSnap>();
+    s->st = bwgame::copy_state(st);
+    s->action_st = bwgame::copy_state(sync_funcs.action_st, st, s->st);
+    step_hist.push_back(std::move(s));
+    while ((int)step_hist.size() > STEP_HIST_MAX) {
+      step_hist.pop_front();
+    }
+    step_hist_i = (int)step_hist.size() - 1;
+    step_publish_hist();
+  }
+
+  void step_restore(int i) {
+    if (i < 0 || i >= (int)step_hist.size()) return;
+    StepSnap& s = *step_hist[(size_t)i];
+    st = bwgame::copy_state(s.st);
+    sync_funcs.action_st = bwgame::copy_state(s.action_st, s.st, st);
+    step_hist_i = i;
+    step_publish_hist();
+  }
+
+  void step_forward_one() {
+    if (step_hist_i >= 0 && step_hist_i < (int)step_hist.size() - 1) {
+      step_restore(step_hist_i + 1);
+      return;
+    }
+    if (step_hist.empty() || step_hist_i < 0) step_record();
+    game_setup_helper.next_frame();
+    step_record();
+  }
+
+  void step_back_one() {
+    if (step_hist.empty()) step_record();
+    if (step_hist_i > 0) step_restore(step_hist_i - 1);
+  }
+
   openbwapi_impl(game_vars& vars, bwgame::state& st, bwgame::action_state& action_st, bwgame::replay_state& replay_st, bwgame::sync_state& sync_st) : vars(vars), st(st), funcs(vars, st), replay_funcs(vars, st, action_st, replay_st), sync_funcs(vars, st, action_st, sync_st) {
     auto speed = game_setup_helper.env("OPENBW_GAME_SPEED", "");
     if (!speed.empty()) {
@@ -828,14 +991,42 @@ struct openbwapi_impl {
     }
     if (ui) {
       auto l = ui->get_lock();
-      if (vars.is_replay) {
-        if (replay_funcs.is_done()) {
-          game_setup_helper.leave_game();
-        } else {
-          replay_funcs.next_frame();
+      ui->set_local_player(vars.local_player_id);
+      st.cheat_sandbox = ui->cheat_sandbox();
+      const bool stepping = ui->step_mode();
+      const int step_cmd = stepping ? ui->take_step_cmd() : 0;
+      if (stepping && !step_was_on) {
+        if (step_hist.empty() || step_hist_i < 0) step_record();
+      }
+      step_was_on = stepping;
+      auto drain = [&]() {
+        ui->drain_actions([&](const uint8_t* data, size_t size) {
+          if (!vars.is_replay) game_setup_helper.input_action(data, size);
+        });
+      };
+      if (stepping) {
+        if (step_cmd > 0) {
+          drain();
+          for (int i = 0; i < step_cmd; ++i) step_forward_one();
+        } else if (step_cmd < 0) {
+          for (int i = 0; i < -step_cmd; ++i) step_back_one();
         }
+        step_publish_hist();
       } else {
-        game_setup_helper.next_frame();
+        drain();
+        if (vars.is_replay) {
+          if (replay_funcs.is_done()) {
+            game_setup_helper.leave_game();
+          } else {
+            replay_funcs.next_frame();
+          }
+        } else {
+          game_setup_helper.next_frame();
+        }
+        // Do not copy_state every live frame. That snapshot is for F8 rewind
+        // (taken on enter and on each step). Copying here blocked the UI
+        // thread (no mouse/keys) and crashed in state_copier::unit while
+        // units were following paths.
       }
     } else {
       if (vars.is_replay) {
@@ -862,7 +1053,11 @@ struct openbwapi_impl {
       }
 
       auto now = clock.now();
-      auto speed = std::chrono::milliseconds(speed_override ? speed_override_value : vars.game_speeds_frame_times.back());
+      int speed_idx = ui->play_speed_index();
+      if (speed_idx < 0) speed_idx = 0;
+      if (speed_idx > 6) speed_idx = 6;
+      vars.game_speed = speed_idx;
+      auto speed = std::chrono::milliseconds(speed_override ? speed_override_value : vars.game_speeds_frame_times.at((size_t)speed_idx));
       if (speed > std::chrono::milliseconds(0)) {
         last_frame += speed;
         auto frame_t = now - last_frame;
@@ -1040,12 +1235,26 @@ int Game::ReplayHead_frameCount() const
 
 int Game::MouseX() const
 {
+  if (impl->ui) return impl->ui->mouse_x();
   return 0;
 }
 
 int Game::MouseY() const
 {
+  if (impl->ui) return impl->ui->mouse_y();
   return 0;
+}
+
+bool Game::getMouseButton(int button) const
+{
+  if (impl->ui) return impl->ui->mouse_button(button);
+  return false;
+}
+
+bool Game::getKeyVK(int vk) const
+{
+  if (impl->ui) return impl->ui->key_vk(vk);
+  return false;
 }
 
 int Game::ScreenX() const
@@ -2184,6 +2393,96 @@ int Unit::stormTimer() const
 int Unit::movementState() const
 {
   return u->movement_state;
+}
+
+bool Unit::hasPath() const
+{
+  return u != nullptr && u->path != nullptr;
+}
+
+int Unit::pathCreationFrame() const
+{
+  return hasPath() ? u->path->creation_frame : 0;
+}
+
+Position Unit::pathSource() const
+{
+  if (!hasPath()) return {0, 0};
+  return {(s16)u->path->source.x, (s16)u->path->source.y};
+}
+
+Position Unit::pathDestination() const
+{
+  if (!hasPath()) return {0, 0};
+  return {(s16)u->path->destination.x, (s16)u->path->destination.y};
+}
+
+Position Unit::pathNext() const
+{
+  if (!hasPath()) return {0, 0};
+  return {(s16)u->path->next.x, (s16)u->path->next.y};
+}
+
+int Unit::pathShortCount() const
+{
+  return hasPath() ? (int)u->path->short_path.size() : 0;
+}
+
+int Unit::pathCurrentShortIndex() const
+{
+  return hasPath() ? (int)u->path->current_short_path_index : 0;
+}
+
+Position Unit::pathShort(int i) const
+{
+  if (!hasPath() || i < 0 || i >= pathShortCount()) return {0, 0};
+  auto p = u->path->short_path[(size_t)i];
+  return {(s16)p.x, (s16)p.y};
+}
+
+int Unit::pathLongCount() const
+{
+  return hasPath() ? (int)u->path->long_path.size() : 0;
+}
+
+int Unit::pathCurrentLongIndex() const
+{
+  return hasPath() ? (int)u->path->current_long_path_index : 0;
+}
+
+Position Unit::pathLongCenter(int i) const
+{
+  if (!hasPath() || i < 0 || i >= pathLongCount()) return {0, 0};
+  const auto* r = u->path->long_path[(size_t)i];
+  if (!r) return {0, 0};
+  return {(s16)r->center.x.integer_part(), (s16)r->center.y.integer_part()};
+}
+
+int Unit::pathingCollisionCounter() const
+{
+  return u ? u->pathing_collision_counter : 0;
+}
+
+int Unit::lastCollisionUnitIndex() const
+{
+  if (!hasPath()) return 0;
+  return (int)u->path->last_collision_unit.index();
+}
+
+Position Unit::collisionBoxFrom() const
+{
+  if (!u || !u->unit_type) return {0, 0};
+  bwgame::xy pos = u->sprite ? u->sprite->position : u->position;
+  auto d = u->unit_type->dimensions.from;
+  return {(s16)(pos.x - d.x), (s16)(pos.y - d.y)};
+}
+
+Position Unit::collisionBoxTo() const
+{
+  if (!u || !u->unit_type) return {0, 0};
+  bwgame::xy pos = u->sprite ? u->sprite->position : u->position;
+  auto d = u->unit_type->dimensions.to;
+  return {(s16)(pos.x + d.x), (s16)(pos.y + d.y)};
 }
 
 int Unit::carrier_inHangerCount() const

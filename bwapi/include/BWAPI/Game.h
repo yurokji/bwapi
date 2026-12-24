@@ -18,6 +18,7 @@
 
 #include <sstream>
 #include <functional>
+#include <cstdint>
 
 namespace BWAPI
 {

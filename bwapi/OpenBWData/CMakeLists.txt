@@ -37,6 +37,12 @@ set_property(TARGET OpenBWData PROPERTY WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
 if (OPENBW_ENABLE_UI)
   target_link_libraries(OpenBWData openbw_ui)
+  set(OVERLAY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../overlay")
+  if (EXISTS "${OVERLAY_DIR}/play_commands.h")
+    target_compile_definitions(OpenBWData PRIVATE BW_PATHING_PLAY_UI)
+    target_include_directories(OpenBWData PRIVATE ${OVERLAY_DIR} ${OPENBW_DIR}/ui)
+    target_sources(OpenBWData PRIVATE ${OVERLAY_DIR}/play_commands.cpp)
+  endif()
 endif()
 
 if (NOT WIN32)
@@ -47,6 +53,7 @@ target_link_libraries(OpenBWData Threads::Threads)
 
 if (WIN32)
   target_link_libraries(OpenBWData "ws2_32;mswsock")
+  target_link_libraries(OpenBWData gdi32)
 endif()
 
 install(TARGETS OpenBWData

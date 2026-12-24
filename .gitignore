@@ -39,3 +39,6 @@ apps/cygwin/
 apps/http*
 BWAPI.7z
 
+
+# Local build tree
+/build/

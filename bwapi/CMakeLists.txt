@@ -24,6 +24,10 @@ add_subdirectory(BWAPIClient)
 add_subdirectory(ExampleAIModule)
 add_subdirectory(TestAIModule)
 
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../overlay/CMakeLists.txt")
+  add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../overlay overlay)
+endif()
+
 if (BUILD_COMPAT)
 	add_subdirectory(compat)
 endif()
